@@ -7,6 +7,7 @@
 pub mod audio;
 pub mod error;
 pub mod index;
+pub mod lemma;
 pub mod mdd;
 pub mod mdict;
 pub mod registry;

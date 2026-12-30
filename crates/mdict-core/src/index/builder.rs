@@ -41,6 +41,7 @@ pub struct IndexBuilder {
     pending: Vec<Pending>,
     source_size: u64,
     source_mtime: i64,
+    compressor: zstd::bulk::Compressor<'static>,
 }
 
 impl IndexBuilder {
@@ -60,6 +61,7 @@ impl IndexBuilder {
             pending: Vec::new(),
             source_size,
             source_mtime,
+            compressor: zstd::bulk::Compressor::new(ZSTD_LEVEL)?,
         })
     }
 
@@ -73,7 +75,7 @@ impl IndexBuilder {
         }
         let raw_len = definition.len();
         let (stored, flags) = if raw_len >= COMPRESS_MIN_LEN {
-            match zstd::bulk::compress(definition, ZSTD_LEVEL) {
+            match self.compressor.compress(definition) {
                 Ok(compressed) if compressed.len() + 16 < raw_len => (compressed, 1u32),
                 _ => (definition.to_vec(), 0u32),
             }

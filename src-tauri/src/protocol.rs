@@ -36,7 +36,7 @@ fn serve(
         Ok(Some((bytes, mime))) => Response::builder()
             .status(StatusCode::OK)
             .header("Content-Type", mime)
-            .header("Cache-Control", "public, max-age=3600")
+            .header("Cache-Control", "public, max-age=86400, immutable")
             .header("Access-Control-Allow-Origin", "*")
             .body(Cow::Owned(bytes))
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),

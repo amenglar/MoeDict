@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -5,6 +7,46 @@ use std::path::Path;
 use memmap2::Mmap;
 
 use crate::error::{Error, Result};
+
+fn cmp_key_lower(a: &str, b: &str) -> Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        let mut a_iter = a.bytes().map(|byte| byte.to_ascii_lowercase());
+        let mut b_iter = b.bytes().map(|byte| byte.to_ascii_lowercase());
+        loop {
+            match (a_iter.next(), b_iter.next()) {
+                (Some(left), Some(right)) => {
+                    if left != right {
+                        return left.cmp(&right);
+                    }
+                }
+                (Some(_), None) => return Ordering::Greater,
+                (None, Some(_)) => return Ordering::Less,
+                (None, None) => return Ordering::Equal,
+            }
+        }
+    } else {
+        a.to_lowercase().cmp(&b.to_lowercase())
+    }
+}
+
+fn eq_key_lower(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
+
+fn starts_with_key_lower(key: &str, prefix: &str) -> bool {
+    if key.is_ascii() && prefix.is_ascii() {
+        let key_bytes = key.as_bytes();
+        let prefix_bytes = prefix.as_bytes();
+        key_bytes.len() >= prefix_bytes.len()
+            && key_bytes[..prefix_bytes.len()].eq_ignore_ascii_case(prefix_bytes)
+    } else {
+        key.to_lowercase().starts_with(&prefix.to_lowercase())
+    }
+}
 
 pub const MAGIC: &[u8; 8] = b"MOEDCT01";
 pub const FORMAT_VERSION: u32 = 1;
@@ -199,6 +241,250 @@ impl IndexFile {
         self.resolve_redirects(index).map(Some)
     }
 
+    /// Collect every distinct homonym for `word`.
+    ///
+    /// Case-exact matches win when present; otherwise case-insensitive matches
+    /// are used.  Redirects are resolved per entry and identical resolved HTML
+    /// bodies are deduplicated while preserving order.  At most 32 matches are
+    /// returned.
+    pub fn exact_all(&self, word: &str) -> Result<Vec<(String, String)>> {
+        let word = word.trim().trim_start_matches('\u{feff}').trim();
+        if word.is_empty() || self.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lower = word.to_lowercase();
+        let mut index = self.lower_bound(&lower)?;
+        let mut exact = Vec::new();
+        let mut loose = Vec::new();
+        while index < self.len() && exact.len() + loose.len() < 256 {
+            let key = self.key(index)?;
+            if !eq_key_lower(key, &lower) {
+                break;
+            }
+            if key == word {
+                if exact.len() < 32 {
+                    exact.push(index);
+                }
+            } else if loose.len() < 32 {
+                loose.push(index);
+            }
+            index += 1;
+        }
+        let matches = if exact.is_empty() { loose } else { exact };
+        let mut out = Vec::new();
+        let mut seen_bodies = HashSet::new();
+        for index in matches.into_iter().take(32) {
+            let (headword, html) = self.resolve_redirects(index)?;
+            if seen_bodies.insert(html.clone()) {
+                out.push((headword, html));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Step `delta` distinct case-insensitive headwords away from `word`.
+    ///
+    /// Missing words use their sorted insertion point: a positive delta returns
+    /// the next headword, a negative delta the previous one.
+    pub fn adjacent(&self, word: &str, delta: isize) -> Result<Option<String>> {
+        if delta == 0 || self.is_empty() {
+            return Ok(None);
+        }
+        let word = word.trim().trim_start_matches('\u{feff}').trim();
+        if word.is_empty() {
+            return Ok(None);
+        }
+        let lower = word.to_lowercase();
+        let found = self.find_index(word)?;
+        let (mut boundary, found) = match found {
+            Some(index) => (index, true),
+            None => (self.lower_bound(&lower)?, false),
+        };
+        if found {
+            let reference = self.key(boundary)?;
+            while boundary > 0 && eq_key_lower(self.key(boundary - 1)?, reference) {
+                boundary -= 1;
+            }
+            let mut group_end = boundary + 1;
+            while group_end < self.len() && eq_key_lower(self.key(group_end)?, reference) {
+                group_end += 1;
+            }
+            if delta > 0 {
+                let mut index = group_end;
+                let mut remaining = delta;
+                loop {
+                    if index >= self.len() {
+                        return Ok(None);
+                    }
+                    let key = self.key(index)?;
+                    let mut end = index + 1;
+                    while end < self.len() && eq_key_lower(self.key(end)?, key) {
+                        end += 1;
+                    }
+                    if remaining == 1 {
+                        return Ok(Some(key.to_string()));
+                    }
+                    remaining -= 1;
+                    index = end;
+                }
+            } else {
+                let mut index = boundary;
+                let mut remaining = -delta;
+                loop {
+                    if index == 0 {
+                        return Ok(None);
+                    }
+                    let key = self.key(index - 1)?;
+                    let mut start = index - 1;
+                    while start > 0 && eq_key_lower(self.key(start - 1)?, key) {
+                        start -= 1;
+                    }
+                    if remaining == 1 {
+                        return Ok(Some(key.to_string()));
+                    }
+                    remaining -= 1;
+                    index = start;
+                }
+            }
+        } else if delta > 0 {
+            let mut index = boundary;
+            let mut remaining = delta;
+            loop {
+                if index >= self.len() {
+                    return Ok(None);
+                }
+                let key = self.key(index)?;
+                let mut end = index + 1;
+                while end < self.len() && eq_key_lower(self.key(end)?, key) {
+                    end += 1;
+                }
+                if remaining == 1 {
+                    return Ok(Some(key.to_string()));
+                }
+                remaining -= 1;
+                index = end;
+            }
+        } else {
+            let mut index = boundary;
+            let mut remaining = -delta;
+            loop {
+                if index == 0 {
+                    return Ok(None);
+                }
+                let key = self.key(index - 1)?;
+                let mut start = index - 1;
+                while start > 0 && eq_key_lower(self.key(start - 1)?, key) {
+                    start -= 1;
+                }
+                if remaining == 1 {
+                    return Ok(Some(key.to_string()));
+                }
+                remaining -= 1;
+                index = start;
+            }
+        }
+    }
+
+    /// Fuzzy lookup using optimal string alignment distance.
+    ///
+    /// Scans the range sharing the word's first character first (up to 12,000
+    /// keys) and, for longer words with too few hits, the range sharing its
+    /// second character (up to 4,000 keys).
+    pub fn fuzzy(&self, word: &str, max_dist: usize, limit: usize) -> Result<Vec<(String, usize)>> {
+        let max_dist = max_dist.clamp(1, 2);
+        if limit == 0 || self.is_empty() {
+            return Ok(Vec::new());
+        }
+        let word = word.trim().trim_start_matches('\u{feff}').trim();
+        if word.is_empty() {
+            return Ok(Vec::new());
+        }
+        let word_lower = word.to_lowercase();
+        let word_chars: Vec<char> = word_lower.chars().collect();
+        if word_chars.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut found: HashMap<String, (String, usize)> = HashMap::new();
+        let first: String = word_chars[0].to_string();
+        self.collect_fuzzy_range(
+            &first,
+            12_000,
+            &word_lower,
+            &word_chars,
+            max_dist,
+            &mut found,
+        )?;
+        if word_chars.len() >= 3 && found.len() < limit {
+            let second: String = word_chars[1].to_string();
+            if second != first {
+                self.collect_fuzzy_range(
+                    &second,
+                    4_000,
+                    &word_lower,
+                    &word_chars,
+                    max_dist,
+                    &mut found,
+                )?;
+            }
+        }
+
+        let word_len = word_chars.len();
+        let mut items: Vec<(String, usize)> = found.into_values().collect();
+        items.sort_by(|a, b| {
+            let a_len_diff = a.0.chars().count().abs_diff(word_len);
+            let b_len_diff = b.0.chars().count().abs_diff(word_len);
+            a.1.cmp(&b.1)
+                .then_with(|| a_len_diff.cmp(&b_len_diff))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        items.truncate(limit);
+        Ok(items)
+    }
+
+    fn collect_fuzzy_range(
+        &self,
+        prefix: &str,
+        scan_cap: usize,
+        word_lower: &str,
+        word_chars: &[char],
+        max_dist: usize,
+        found: &mut HashMap<String, (String, usize)>,
+    ) -> Result<()> {
+        let mut index = self.lower_bound(prefix)?;
+        let mut scanned = 0usize;
+        while index < self.len() && scanned < scan_cap {
+            let key = self.key(index)?;
+            if !starts_with_key_lower(key, prefix) {
+                break;
+            }
+            scanned += 1;
+            index += 1;
+            let lower_key = key.to_lowercase();
+            let key_chars: Vec<char> = lower_key.chars().collect();
+            let key_char_len = key_chars.len();
+            if key_char_len.abs_diff(word_chars.len()) > max_dist {
+                continue;
+            }
+            if lower_key == word_lower {
+                continue;
+            }
+            let Some(distance) = osa_distance(word_chars, &key_chars, max_dist) else {
+                continue;
+            };
+            if distance == 0 {
+                continue;
+            }
+            match found.get_mut(&lower_key) {
+                Some((_, best)) if *best <= distance => {}
+                Some((_, best)) => *best = distance,
+                None => {
+                    found.insert(lower_key, (key.to_string(), distance));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn resolve_redirects(&self, index: usize) -> Result<(String, String)> {
         let headword = self.key(index)?.to_string();
         let mut html = self.definition(index)?;
@@ -231,7 +517,7 @@ impl IndexFile {
         let mut fallback = None;
         while index < self.len() {
             let key = self.key(index)?;
-            if key.to_lowercase() != lower {
+            if !eq_key_lower(key, &lower) {
                 break;
             }
             if key == word {
@@ -256,7 +542,7 @@ impl IndexFile {
         let mut loose = Vec::new();
         while index < self.len() && exact.len() + loose.len() < 256 {
             let key = self.key(index)?;
-            if key.to_lowercase() != lower {
+            if !eq_key_lower(key, &lower) {
                 break;
             }
             if key == word {
@@ -282,13 +568,15 @@ impl IndexFile {
         let mut scanned = 0usize;
         while index < self.len() && out.len() < limit && scanned < 10_000 {
             let key = self.key(index)?;
-            let key_lower = key.to_lowercase();
-            if !key_lower.starts_with(&lower) {
+            if !starts_with_key_lower(key, &lower) {
                 break;
             }
-            if previous.as_deref() != Some(key_lower.as_str()) {
+            let duplicate = previous
+                .as_deref()
+                .is_some_and(|prev| eq_key_lower(prev, key));
+            if !duplicate {
                 out.push(key.to_string());
-                previous = Some(key_lower);
+                previous = Some(key.to_string());
             }
             index += 1;
             scanned += 1;
@@ -350,7 +638,7 @@ impl IndexFile {
         let mut hi = self.len();
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if self.key(mid)?.to_lowercase().as_str() < lower {
+            if cmp_key_lower(self.key(mid)?, lower) == Ordering::Less {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -358,6 +646,37 @@ impl IndexFile {
         }
         Ok(lo)
     }
+}
+
+fn osa_distance(a: &[char], b: &[char], max_dist: usize) -> Option<usize> {
+    let n = a.len();
+    let m = b.len();
+    if n.abs_diff(m) > max_dist {
+        return None;
+    }
+    if n == 0 {
+        return (m <= max_dist).then_some(m);
+    }
+    if m == 0 {
+        return (n <= max_dist).then_some(n);
+    }
+    let mut prev2 = vec![0usize; m + 1];
+    let mut prev1: Vec<usize> = (0..=m).collect();
+    for i in 1..=n {
+        let mut cur = vec![0usize; m + 1];
+        cur[0] = i;
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut value = (prev1[j] + 1).min(cur[j - 1] + 1).min(prev1[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                value = value.min(prev2[j - 2] + 1);
+            }
+            cur[j] = value;
+        }
+        prev2 = std::mem::replace(&mut prev1, cur);
+    }
+    let distance = prev1[m];
+    (distance <= max_dist).then_some(distance)
 }
 
 fn validate_header(header: &IndexHeader, file_len: usize) -> Result<()> {

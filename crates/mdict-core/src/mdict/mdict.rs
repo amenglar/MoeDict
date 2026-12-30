@@ -305,6 +305,20 @@ impl Mdict {
         Ok(self.block_starts[index] + self.blocks[index].dsize as u64)
     }
 
+    /// Return `(block_index, block_start, block_end)` for `offset` in the
+    /// concatenated decompressed record area.
+    pub(crate) fn block_bounds(&self, offset: u64) -> Result<(usize, u64, u64)> {
+        let index = self.find_block(offset)?;
+        let block_start = self.block_starts[index];
+        let block_end = block_start + self.blocks[index].dsize as u64;
+        Ok((index, block_start, block_end))
+    }
+
+    /// Decompress one record block on demand.
+    pub(crate) fn decompress_block(&self, index: usize) -> Result<Vec<u8>> {
+        self.decompress_record_block(index)
+    }
+
     fn find_block(&self, offset: u64) -> Result<usize> {
         if self.blocks.is_empty() {
             return Err(Error::format("dictionary has no record blocks"));

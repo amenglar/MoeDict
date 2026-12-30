@@ -39,47 +39,100 @@ fn add_paths_blocking(
 }
 
 #[tauri::command]
-pub fn list_dictionaries(state: State<'_, AppState>) -> Vec<DictionaryInfo> {
-    state.store.list()
+pub async fn list_dictionaries(state: State<'_, AppState>) -> Result<Vec<DictionaryInfo>, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.list())
+        .await
+        .map_err(stringify)
 }
 
 #[tauri::command]
-pub fn query(state: State<'_, AppState>, word: String, tags: Option<Vec<String>>) -> Vec<QueryHit> {
-    state
-        .store
-        .query_with_tags(&word, tags.as_deref().unwrap_or(&[]))
+pub async fn query(
+    state: State<'_, AppState>,
+    word: String,
+    tags: Option<Vec<String>>,
+) -> Result<Vec<QueryHit>, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.query_with_tags(&word, tags.as_deref().unwrap_or(&[]))
+    })
+    .await
+    .map_err(stringify)
 }
 
 #[tauri::command]
-pub fn query_nth(
+pub async fn query_nth(
     state: State<'_, AppState>,
     word: String,
     nth: usize,
     dict_id: Option<String>,
     tags: Option<Vec<String>>,
-) -> Option<QueryHit> {
-    state.store.query_nth(
-        &word,
-        nth,
-        dict_id.as_deref(),
-        tags.as_deref().unwrap_or(&[]),
-    )
+) -> Result<Option<QueryHit>, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.query_nth(
+            &word,
+            nth,
+            dict_id.as_deref(),
+            tags.as_deref().unwrap_or(&[]),
+        )
+    })
+    .await
+    .map_err(stringify)
 }
 
 #[tauri::command]
-pub fn suggest(
+pub async fn suggest(
     state: State<'_, AppState>,
     prefix: String,
     tags: Option<Vec<String>>,
-) -> Vec<Suggestion> {
-    state
-        .store
-        .suggest_with_tags(&prefix, tags.as_deref().unwrap_or(&[]))
+) -> Result<Vec<Suggestion>, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.suggest_with_tags(&prefix, tags.as_deref().unwrap_or(&[]))
+    })
+    .await
+    .map_err(stringify)
 }
 
 #[tauri::command]
-pub fn lucky(state: State<'_, AppState>, tags: Option<Vec<String>>) -> Option<String> {
-    state.store.lucky_with_tags(tags.as_deref().unwrap_or(&[]))
+pub async fn lucky(
+    state: State<'_, AppState>,
+    tags: Option<Vec<String>>,
+) -> Result<Option<String>, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.lucky_with_tags(tags.as_deref().unwrap_or(&[]))
+    })
+    .await
+    .map_err(stringify)
+}
+
+#[tauri::command]
+pub async fn adjacent_entry(
+    state: State<'_, AppState>,
+    dict_id: String,
+    headword: String,
+    delta: isize,
+) -> Result<Option<String>, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.adjacent_entry(&dict_id, &headword, delta))
+        .await
+        .map_err(stringify)
+}
+
+#[tauri::command]
+pub async fn fuzzy_suggest(
+    state: State<'_, AppState>,
+    word: String,
+    tags: Option<Vec<String>>,
+) -> Result<Vec<Suggestion>, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.fuzzy_suggest_with_tags(&word, tags.as_deref().unwrap_or(&[]))
+    })
+    .await
+    .map_err(stringify)
 }
 
 #[tauri::command]

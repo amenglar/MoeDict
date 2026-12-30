@@ -12,13 +12,14 @@ use crate::error::{Error, Result};
 use crate::index::{
     FORMAT_VERSION, IndexBuilder, IndexFile, IndexProgress, IndexStats, read_index_header,
 };
+use crate::lemma;
 use crate::mdd::MddSet;
 use crate::mdict::{Mdict, read_title};
 use crate::util::{clean_resource_path, display_path, hash_id, path_is_within, unix_millis};
 
 const CONFIG_VERSION: u32 = 1;
-const INDEX_CACHE_SIZE: usize = 8;
-const MDD_CACHE_SIZE: usize = 2;
+const INDEX_CACHE_SIZE: usize = 64;
+const MDD_CACHE_SIZE: usize = 16;
 const MAX_SCAN_DEPTH: usize = 8;
 const MAX_SCAN_FILES: usize = 5000;
 
@@ -37,6 +38,14 @@ pub struct Settings {
     pub show_all_dicts: bool,
     #[serde(default = "default_default_expanded")]
     pub default_expanded: usize,
+    #[serde(default = "default_content_theme")]
+    pub content_theme: String,
+    #[serde(default = "default_line_height")]
+    pub line_height: f32,
+    #[serde(default)]
+    pub reading_width: u16,
+    #[serde(default)]
+    pub compact_sidebar: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +57,10 @@ impl Default for Settings {
             suggestion_limit: default_suggestion_limit(),
             show_all_dicts: false,
             default_expanded: default_default_expanded(),
+            content_theme: default_content_theme(),
+            line_height: default_line_height(),
+            reading_width: 0,
+            compact_sidebar: false,
         }
     }
 }
@@ -66,6 +79,12 @@ fn default_suggestion_limit() -> usize {
 }
 fn default_default_expanded() -> usize {
     3
+}
+fn default_content_theme() -> String {
+    "alwaysLight".to_string()
+}
+fn default_line_height() -> f32 {
+    1.68
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +255,7 @@ pub struct DictionaryStore {
     inner: RwLock<Inner>,
     index_cache: Mutex<LruCache<IndexFile>>,
     mdd_cache: Mutex<LruCache<MddSet>>,
+    resource_meta_cache: Mutex<HashMap<String, (PathBuf, Vec<PathBuf>)>>,
 }
 
 impl DictionaryStore {
@@ -275,6 +295,7 @@ impl DictionaryStore {
             }),
             index_cache: Mutex::new(LruCache::new(INDEX_CACHE_SIZE)),
             mdd_cache: Mutex::new(LruCache::new(MDD_CACHE_SIZE)),
+            resource_meta_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -295,9 +316,21 @@ impl DictionaryStore {
         if !matches!(settings.theme.as_str(), "system" | "light" | "dark") {
             settings.theme = "system".to_string();
         }
+        if !matches!(
+            settings.content_theme.as_str(),
+            "alwaysLight" | "followApp" | "alwaysDark" | "sepia"
+        ) {
+            settings.content_theme = default_content_theme();
+        }
         settings.font_size = settings.font_size.clamp(10, 32);
         settings.suggestion_limit = settings.suggestion_limit.clamp(1, 50);
         settings.default_expanded = settings.default_expanded.clamp(0, 20);
+        settings.line_height = if settings.line_height.is_finite() {
+            settings.line_height.clamp(1.3, 2.2)
+        } else {
+            default_line_height()
+        };
+        settings.reading_width = settings.reading_width.clamp(0, 1400);
         let mut inner = self.inner.write().unwrap();
         inner.settings = settings.clone();
         self.save_locked(&inner)?;
@@ -438,6 +471,9 @@ impl DictionaryStore {
             }
         }
 
+        if !added.is_empty() {
+            self.resource_meta_cache.lock().unwrap().clear();
+        }
         let added = added.iter().map(|cfg| self.info_for(cfg)).collect();
         Ok(AddOutcome { added, skipped })
     }
@@ -460,6 +496,7 @@ impl DictionaryStore {
 
         self.index_cache.lock().unwrap().remove(id);
         self.mdd_cache.lock().unwrap().remove(id);
+        self.resource_meta_cache.lock().unwrap().remove(id);
         if is_valid_id(id) {
             let _ = fs::remove_file(self.index_path(id));
         }
@@ -580,21 +617,56 @@ impl DictionaryStore {
             return Vec::new();
         }
         let dicts = self.enabled_dicts_for(tags);
-        let mut hits = Vec::new();
-        for cfg in dicts {
-            match self.open_index(&cfg.id).and_then(|index| index.exact(word)) {
-                Ok(Some((headword, html))) => hits.push(QueryHit {
+        if dicts.len() >= 4 {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = dicts
+                    .iter()
+                    .map(|cfg| scope.spawn(move || self.query_dict_hit(cfg, word)))
+                    .collect();
+                let mut hits = Vec::new();
+                for handle in handles {
+                    if let Ok(Some(hit)) = handle.join() {
+                        hits.push(hit);
+                    }
+                }
+                hits
+            })
+        } else {
+            dicts
+                .iter()
+                .filter_map(|cfg| self.query_dict_hit(cfg, word))
+                .collect()
+        }
+    }
+
+    fn query_dict_hit(&self, cfg: &DictionaryConfig, word: &str) -> Option<QueryHit> {
+        match self
+            .open_index(&cfg.id)
+            .and_then(|index| index.exact_all(word))
+        {
+            Ok(entries) if entries.is_empty() => None,
+            Ok(entries) => {
+                let headword = entries[0].0.clone();
+                let mut html = String::new();
+                for (position, (_, body)) in entries.into_iter().enumerate() {
+                    if position > 0 {
+                        html.push_str("\n<hr class=\"moedict-homonym-sep\">\n");
+                    }
+                    html.push_str(&body);
+                }
+                Some(QueryHit {
                     dict_id: cfg.id.clone(),
                     dict_name: cfg.name.clone(),
                     headword,
                     html,
                     order: cfg.order,
-                }),
-                Ok(None) => {}
-                Err(error) => log::debug!("query '{}' in {} failed: {error}", word, cfg.name),
+                })
+            }
+            Err(error) => {
+                log::debug!("query '{}' in {} failed: {error}", word, cfg.name);
+                None
             }
         }
-        hits
     }
 
     /// Look up the nth homonym (duplicate headword) in one dictionary.
@@ -648,15 +720,37 @@ impl DictionaryStore {
             .clamp(1, 50);
 
         let per_dict = 8;
+        let per_dict_words: Vec<Vec<String>> = if dicts.len() >= 4 {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = dicts
+                    .iter()
+                    .map(|cfg| {
+                        scope.spawn(move || {
+                            self.open_index(&cfg.id)
+                                .and_then(|index| index.prefix(prefix, per_dict))
+                                .unwrap_or_default()
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap_or_default())
+                    .collect()
+            })
+        } else {
+            dicts
+                .iter()
+                .map(|cfg| {
+                    self.open_index(&cfg.id)
+                        .and_then(|index| index.prefix(prefix, per_dict))
+                        .unwrap_or_default()
+                })
+                .collect()
+        };
+
         let mut out: Vec<Suggestion> = Vec::new();
         let mut positions: HashMap<String, usize> = HashMap::new();
-        for cfg in dicts {
-            let Ok(index) = self.open_index(&cfg.id) else {
-                continue;
-            };
-            let Ok(words) = index.prefix(prefix, per_dict) else {
-                continue;
-            };
+        for (cfg, words) in dicts.iter().zip(per_dict_words) {
             for word in words {
                 let key = word.to_lowercase();
                 if let Some(&position) = positions.get(&key) {
@@ -673,6 +767,93 @@ impl DictionaryStore {
                 }
             }
         }
+        out
+    }
+
+    pub fn adjacent_entry(&self, dict_id: &str, word: &str, delta: isize) -> Option<String> {
+        self.open_index(dict_id)
+            .ok()?
+            .adjacent(word, delta)
+            .ok()
+            .flatten()
+    }
+
+    pub fn fuzzy_suggest_with_tags(&self, word: &str, tags: &[String]) -> Vec<Suggestion> {
+        let word = word.trim();
+        if word.is_empty() {
+            return Vec::new();
+        }
+        let dicts = self.enabled_dicts_for(tags);
+        let limit = self
+            .inner
+            .read()
+            .unwrap()
+            .settings
+            .suggestion_limit
+            .clamp(1, 50);
+        let candidates = lemma::lemmatize_candidates(word);
+        let collect = |cfg: &DictionaryConfig| -> Vec<(String, (bool, usize))> {
+            let mut hits: Vec<(String, (bool, usize))> = Vec::new();
+            let Ok(index) = self.open_index(&cfg.id) else {
+                return hits;
+            };
+            for candidate in &candidates {
+                if let Ok(Some((headword, _))) = index.exact(candidate) {
+                    hits.push((headword, (false, 0)));
+                }
+            }
+            if let Ok(fuzzy) = index.fuzzy(word, 2, 6) {
+                for (headword, dist) in fuzzy {
+                    hits.push((headword, (true, dist)));
+                }
+            }
+            hits
+        };
+        let per_dict_hits: Vec<Vec<(String, (bool, usize))>> = if dicts.len() >= 4 {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = dicts
+                    .iter()
+                    .map(|cfg| scope.spawn(move || collect(cfg)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap_or_default())
+                    .collect()
+            })
+        } else {
+            dicts.iter().map(collect).collect()
+        };
+
+        let mut out: Vec<Suggestion> = Vec::new();
+        let mut positions: HashMap<String, usize> = HashMap::new();
+        let mut scores: Vec<(bool, usize)> = Vec::new();
+        for (cfg, hits) in dicts.iter().zip(per_dict_hits) {
+            for (headword, score) in hits {
+                let key = headword.to_lowercase();
+                if let Some(&position) = positions.get(&key) {
+                    if score < scores[position] {
+                        scores[position] = score;
+                    }
+                    if !out[position].dicts.contains(&cfg.name) {
+                        out[position].dicts.push(cfg.name.clone());
+                    }
+                } else {
+                    positions.insert(key, out.len());
+                    out.push(Suggestion {
+                        word: headword,
+                        dicts: vec![cfg.name.clone()],
+                    });
+                    scores.push(score);
+                }
+            }
+        }
+        let mut order: Vec<usize> = (0..out.len()).collect();
+        order.sort_by_key(|&position| scores[position]);
+        let mut out: Vec<Suggestion> = order
+            .into_iter()
+            .map(|position| out[position].clone())
+            .collect();
+        out.truncate(limit);
         out
     }
 
@@ -779,11 +960,7 @@ impl DictionaryStore {
         raw_path: &str,
     ) -> Result<Option<(Vec<u8>, &'static str)>> {
         let cfg = self.lookup(id)?;
-        let canonical_source = fs::canonicalize(&cfg.path)?;
-        let dict_dir = canonical_source
-            .parent()
-            .ok_or_else(|| Error::NotFound("词典目录".to_string()))?
-            .to_path_buf();
+        let (dict_dir, mdd_paths) = self.resource_meta(&cfg)?;
 
         let original = clean_resource_path(raw_path);
         let normalized = original.to_lowercase();
@@ -806,7 +983,6 @@ impl DictionaryStore {
             }
         }
 
-        let mdd_paths = self.find_mdd_paths(&cfg);
         if mdd_paths.is_empty() {
             return Ok(None);
         }
@@ -857,9 +1033,36 @@ impl DictionaryStore {
             index_size,
             indexed_at,
             error: cfg.last_error.clone(),
-            has_mdd: !self.find_mdd_paths(cfg).is_empty(),
+            has_mdd: match self.resource_meta(cfg) {
+                Ok((_, mdd_paths)) => !mdd_paths.is_empty(),
+                Err(_) => !self.find_mdd_paths(cfg).is_empty(),
+            },
             tags: cfg.tags.clone(),
         }
+    }
+
+    fn resource_meta(&self, cfg: &DictionaryConfig) -> Result<(PathBuf, Vec<PathBuf>)> {
+        if let Some(cached) = self
+            .resource_meta_cache
+            .lock()
+            .unwrap()
+            .get(&cfg.id)
+            .cloned()
+        {
+            return Ok(cached);
+        }
+        let canonical_source = fs::canonicalize(&cfg.path)?;
+        let dict_dir = canonical_source
+            .parent()
+            .ok_or_else(|| Error::NotFound("词典目录".to_string()))?
+            .to_path_buf();
+        let mdd_paths = self.find_mdd_paths(cfg);
+        let meta = (dict_dir, mdd_paths);
+        self.resource_meta_cache
+            .lock()
+            .unwrap()
+            .insert(cfg.id.clone(), meta.clone());
+        Ok(meta)
     }
 
     fn status_for(

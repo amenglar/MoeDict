@@ -1,4 +1,12 @@
-/* MoeDict frontend — vanilla JS, no build step. */
+/* MoeDict frontend — vanilla JS ES module, no build step. */
+import {
+  dictAccentColor,
+  remapCssForDark,
+  remapInlineStyleForDark,
+} from './js/color.js';
+import * as wordbook from './js/wordbook.js';
+import { createFindBar } from './js/findbar.js';
+
 (() => {
   'use strict';
 
@@ -17,7 +25,11 @@
 
   const DEFAULTS = Object.freeze({
     theme: 'system',
+    contentTheme: 'alwaysLight',
     fontSize: 16,
+    lineHeight: 1.68,
+    readingWidth: 0,
+    compactSidebar: false,
     autoIndex: true,
     suggestionLimit: 12,
     showAllDicts: false,
@@ -27,7 +39,9 @@
   const CONTENT_THEME_KEY = 'moedict.contentTheme.v1';
   const NAV_PANE_KEY = 'moedict.navPane.v1';
   const SIDEBAR_KEY = 'moedict.sidebar.v1';
+  const VIEW_MODE_KEY = 'moedict.viewMode.v1';
   const TALL_THRESHOLD = 1500;
+  const DOC_CACHE_LIMIT = 64;
 
   const el = {
     dictList: $('#dict-list'),
@@ -67,12 +81,30 @@
     toasts: $('#toasts'),
     menuLayer: $('#menu-layer'),
     modalLayer: $('#modal-layer'),
+    sidebar: $('#sidebar'),
+    sidebarMode: $('#sidebar-mode'),
+    dictPane: $('#dict-pane'),
+    wordbookPane: $('#wordbook-pane'),
+    wordbookFilter: $('#wordbook-filter'),
+    wordbookList: $('#wordbook-list'),
+    wordbookEmpty: $('#wordbook-empty'),
+    wordbookCount: $('#wordbook-count'),
+    wordbookReview: $('#wordbook-review'),
+    wordbookExport: $('#wordbook-export'),
+    helpBtn: $('#help-btn'),
+    dictTabs: $('#dict-tabs'),
   };
 
   const state = {
     dicts: [],
     settings: { ...DEFAULTS },
     contentTheme: 'alwaysLight',
+    viewMode: 'list',
+    activeTabDictId: '',
+    sidebarMode: 'dicts',
+    wordbookFilter: '',
+    lastElapsed: 0,
+    cardFocusIndex: -1,
     appInfo: null,
     resourceBase: 'mdict://localhost',
     query: '',
@@ -101,6 +133,8 @@
   let modalKeyHandler = null;
   let currentAudio = null;
   let focusSeq = 0;
+  let findBar = null;
+  const docCache = new Map();
 
   /* ============================== utilities ============================== */
 
@@ -209,29 +243,39 @@
     return value;
   }
 
-  const CONTENT_THEMES = ['alwaysLight', 'followApp', 'alwaysDark'];
+  const CONTENT_THEMES = ['alwaysLight', 'followApp', 'sepia', 'alwaysDark'];
+
+  function normalizeContentTheme(value) {
+    return CONTENT_THEMES.includes(value) ? value : null;
+  }
+
+  function clearDocCache() {
+    docCache.clear();
+  }
 
   function loadContentTheme() {
     try {
-      const value = localStorage.getItem(CONTENT_THEME_KEY) || 'alwaysLight';
-      return CONTENT_THEMES.includes(value) ? value : 'alwaysLight';
+      return normalizeContentTheme(localStorage.getItem(CONTENT_THEME_KEY)) || 'alwaysLight';
     } catch {
       return 'alwaysLight';
     }
   }
 
   function saveContentTheme(value) {
-    state.contentTheme = CONTENT_THEMES.includes(value) ? value : 'alwaysLight';
+    state.contentTheme = normalizeContentTheme(value) || 'alwaysLight';
+    state.settings.contentTheme = state.contentTheme;
     try {
       localStorage.setItem(CONTENT_THEME_KEY, state.contentTheme);
     } catch {
       /* ignore */
     }
     applyContentTheme();
+    clearDocCache();
   }
 
   function resolvedContentTheme() {
     if (state.contentTheme === 'alwaysDark') return 'dark';
+    if (state.contentTheme === 'sepia') return 'sepia';
     if (state.contentTheme === 'followApp') {
       return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
     }
@@ -240,6 +284,32 @@
 
   function applyContentTheme() {
     document.documentElement.dataset.contentTheme = resolvedContentTheme();
+  }
+
+  function applyLayoutSettings() {
+    const width = Number(state.settings.readingWidth) || 0;
+    document.documentElement.style.setProperty(
+      '--reading-width',
+      width > 0 ? `${width}px` : '1020px'
+    );
+    el.sidebar.classList.toggle('compact-sidebar', Boolean(state.settings.compactSidebar));
+  }
+
+  function loadViewMode() {
+    try {
+      return localStorage.getItem(VIEW_MODE_KEY) === 'tabs' ? 'tabs' : 'list';
+    } catch {
+      return 'list';
+    }
+  }
+
+  function saveViewMode(value) {
+    state.viewMode = value === 'tabs' ? 'tabs' : 'list';
+    try {
+      localStorage.setItem(VIEW_MODE_KEY, state.viewMode);
+    } catch {
+      /* ignore */
+    }
   }
 
   function loadNavPane() {
@@ -289,24 +359,30 @@
 
   function baseCss() {
     const size = Number(state.settings.fontSize) || 16;
+    const lineHeight = Number(state.settings.lineHeight) || 1.68;
     const phoneticFont = new URL('fonts/KingsoftPhoneticPlain.ttf', window.location.href).href;
-    const dark = resolvedContentTheme() === 'dark';
-    const vars = dark
-      ? '--doc-bg:#1c1f27;--doc-text:#e9e5da;--doc-link:#f09472;--doc-hr:#2a2e38'
-      : '--doc-bg:#fff;--doc-text:#1d2330;--doc-link:#a8462a;--doc-hr:#e7e0d4';
+    const theme = resolvedContentTheme();
+    const dark = theme === 'dark';
+    const vars =
+      theme === 'dark'
+        ? '--doc-bg:#1c1f27;--doc-text:#e9e5da;--doc-link:#f09472;--doc-hr:#2a2e38'
+        : theme === 'sepia'
+          ? '--doc-bg:#f6f0e2;--doc-text:#2b2418;--doc-link:#9a4224;--doc-hr:#e3d7c0'
+          : '--doc-bg:#fff;--doc-text:#1d2330;--doc-link:#a8462a;--doc-hr:#e7e0d4';
     return `
 @font-face{font-family:"Kingsoft Phonetic Plain";src:url("${phoneticFont}") format("truetype");font-display:swap}
 @font-face{font-family:"Kingsoft Phonetic";src:url("${phoneticFont}") format("truetype");font-display:swap}
 :root{color-scheme:${dark ? 'dark' : 'light'};${vars}}
 html{font-size:${size}px}
 html,body{margin:0;padding:0;background:var(--doc-bg);color:var(--doc-text)}
-body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-size:1rem;line-height:1.68;overflow-wrap:break-word;word-break:break-word;-webkit-text-size-adjust:100%}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-size:1rem;line-height:${lineHeight};overflow-wrap:break-word;word-break:break-word;-webkit-text-size-adjust:100%}
 .moedict-entry{padding:14px 18px 20px}
 img,svg,video{max-width:100%;height:auto}
 table{max-width:100%;border-collapse:collapse}
 pre{max-width:100%;overflow:auto}
 a{color:var(--doc-link)}
 hr{border:0;border-top:1px solid var(--doc-hr);margin:1em 0}
+.moedict-homonym-sep{border:0;border-top:1px dashed var(--doc-hr);margin:1.25em 0}
 .moedict-anchor-target{outline:2px solid var(--doc-link);outline-offset:2px;border-radius:2px;animation:moedict-anchor-hit 1.4s ease-out}
 @keyframes moedict-anchor-hit{0%{background-color:rgba(168,70,42,.16)}100%{background-color:transparent}}
 `;
@@ -316,10 +392,8 @@ hr{border:0;border-top:1px solid var(--doc-hr);margin:1em 0}
     if (resolvedContentTheme() !== 'dark') return '';
     return `
 html,body{background:var(--doc-bg)!important;color:var(--doc-text)!important}
-body,div,p,li,td,th,section,article,header,footer,span{background-color:transparent!important;color:inherit!important}
-a{color:var(--doc-link)!important}
-hr{border-color:var(--doc-hr)!important}
-table,td,th{border-color:var(--doc-hr)!important}
+a{color:var(--doc-link)}
+hr,table,td,th{border-color:var(--doc-hr)!important}
 `;
   }
 
@@ -328,11 +402,16 @@ table,td,th{border-color:var(--doc-hr)!important}
   const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 
   function applyTheme() {
+    const previousTheme = document.documentElement.dataset.theme;
+    const previousContent = resolvedContentTheme();
     const choice = state.settings.theme || 'system';
     const resolved =
       choice === 'system' ? (darkQuery.matches ? 'dark' : 'light') : choice;
     document.documentElement.dataset.theme = resolved;
     applyContentTheme();
+    if (previousTheme !== resolved || previousContent !== resolvedContentTheme()) {
+      clearDocCache();
+    }
   }
 
   function loadHistory() {
@@ -475,6 +554,7 @@ table,td,th{border-color:var(--doc-hr)!important}
       <input class="dict-check" type="checkbox" ${dict.enabled ? 'checked' : ''} aria-label="启用词典">
       <div class="dict-main">
         <div class="dict-name-line">
+          <span class="dict-accent" style="--dict-accent:${dictAccentColor(dict.id)}"></span>
           <span class="dict-name"></span>
           ${dict.hasMdd ? '<span class="badge">MDD</span>' : ''}
         </div>
@@ -635,12 +715,16 @@ table,td,th{border-color:var(--doc-hr)!important}
     state.query = '';
     state.hits = [];
     state.querySeq += 1;
+    state.cardFocusIndex = -1;
+    findBar?.close();
     el.searchInput.value = '';
     toggleClearBtn();
     hideSuggestions();
     clearObservers();
     el.resultsList.replaceChildren();
     el.resultsMeta.hidden = true;
+    el.dictTabs.hidden = true;
+    el.dictTabs.replaceChildren();
     el.resultNav.hidden = true;
     el.resultNav.replaceChildren();
     el.noResults.hidden = true;
@@ -943,6 +1027,8 @@ table,td,th{border-color:var(--doc-hr)!important}
     el.noResults.replaceChildren();
     el.resultsList.replaceChildren();
     el.resultsMeta.hidden = true;
+    el.dictTabs.hidden = true;
+    el.dictTabs.replaceChildren();
     el.resultNav.hidden = true;
     el.resultNav.replaceChildren();
     el.statusQuery.textContent = '';
@@ -977,6 +1063,7 @@ table,td,th{border-color:var(--doc-hr)!important}
       const list = Array.isArray(hits) ? hits : [];
       state.hits = list;
       renderResults(list, word, elapsed);
+      findBar?.refresh();
       if (anchor) applyEntryAnchor(anchor, anchorDict);
     } catch (error) {
       if (seq !== state.querySeq) return;
@@ -1004,6 +1091,7 @@ table,td,th{border-color:var(--doc-hr)!important}
       card.classList.remove('collapsed');
       card.querySelector('[data-action="collapse"]')?.setAttribute('aria-expanded', 'true');
     }
+    if (state.viewMode === 'tabs') setActiveTab(card.dataset.dictId);
     ensureFrame(card).then(() => {
       if (card.isConnected) scrollToEntryAnchor(card, anchor);
     });
@@ -1019,6 +1107,7 @@ table,td,th{border-color:var(--doc-hr)!important}
 
     clearObservers();
     el.resultsList.replaceChildren();
+    state.cardFocusIndex = -1;
     el.resultNav.hidden = false;
     renderResultNav(hits);
     ensureCardObserver();
@@ -1049,13 +1138,106 @@ table,td,th{border-color:var(--doc-hr)!important}
     el.resultsMeta.innerHTML = `
       <span>${escapeHtml(parts.join(' · '))}</span>
       <span class="spacer"></span>
+      <div class="segmented view-seg" role="group" aria-label="结果视图">
+        <button type="button" data-view-mode="list" class="${state.viewMode === 'list' ? 'active' : ''}">列表</button>
+        <button type="button" data-view-mode="tabs" class="${state.viewMode === 'tabs' ? 'active' : ''}">标签页</button>
+      </div>
       <button class="mini-btn" data-action="expand-all">全部展开</button>
       <button class="mini-btn" data-action="collapse-all">全部收起</button>
     `;
     el.resultsMeta.hidden = false;
     el.statusQuery.textContent = `${hits.length} 条结果 · ${formatDuration(elapsed)}`;
     rememberSearch(word);
+    renderDictTabs(hits);
+    applyViewMode();
     el.results.scrollTop = 0;
+  }
+
+  function renderDictTabs(hits) {
+    el.dictTabs.replaceChildren();
+    for (const hit of hits) {
+      const tab = document.createElement('button');
+      tab.type = 'button';
+      tab.className = 'dict-tab';
+      tab.dataset.dictId = hit.dictId;
+      tab.setAttribute('role', 'tab');
+      tab.innerHTML = `<span class="dict-accent" style="--dict-accent:${dictAccentColor(hit.dictId)}"></span><span class="dict-tab-name"></span>`;
+      const nameEl = tab.querySelector('.dict-tab-name');
+      nameEl.textContent = hit.dictName || '词典';
+      tab.title = hit.dictName || '';
+      tab.addEventListener('click', () => {
+        state.activeTabDictId = hit.dictId;
+        setActiveTab(hit.dictId);
+        el.results.scrollTop = 0;
+      });
+      el.dictTabs.append(tab);
+    }
+    if (!hits.some((hit) => hit.dictId === state.activeTabDictId)) {
+      state.activeTabDictId = hits[0]?.dictId || '';
+    }
+  }
+
+  function setActiveTab(id) {
+    const cards = $$('.result-card', el.resultsList);
+    if (!cards.length) return;
+    const target =
+      cards.find((card) => card.dataset.dictId === id) || cards[0];
+    state.activeTabDictId = target.dataset.dictId;
+    $$('.dict-tab', el.dictTabs).forEach((tab) => {
+      const active = tab.dataset.dictId === state.activeTabDictId;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-selected', String(active));
+    });
+    for (const card of cards) {
+      const active = card === target;
+      card.hidden = !active;
+      if (card.dataset.tabsOriginalCollapsed === undefined) {
+        card.dataset.tabsOriginalCollapsed = card.classList.contains('collapsed') ? '1' : '0';
+      }
+      if (active) {
+        card.classList.remove('collapsed');
+        card.querySelector('[data-action="collapse"]')?.setAttribute('aria-expanded', 'true');
+        ensureFrame(card);
+      } else {
+        card.classList.add('collapsed');
+        card.querySelector('[data-action="collapse"]')?.setAttribute('aria-expanded', 'false');
+      }
+    }
+    findBar?.refresh();
+    updateActiveNav();
+  }
+
+  function applyViewMode() {
+    const tabs = state.viewMode === 'tabs';
+    el.dictTabs.hidden = !tabs;
+    const cards = $$('.result-card', el.resultsList);
+    if (tabs) {
+      if (!cards.length) {
+        el.dictTabs.replaceChildren();
+        return;
+      }
+      if (!cards.some((card) => card.dataset.dictId === state.activeTabDictId)) {
+        state.activeTabDictId = cards[0].dataset.dictId;
+      }
+      setActiveTab(state.activeTabDictId);
+    } else {
+      for (const card of cards) {
+        card.hidden = false;
+        if (card.dataset.tabsOriginalCollapsed !== undefined) {
+          const collapsed = card.dataset.tabsOriginalCollapsed === '1';
+          card.classList.toggle('collapsed', collapsed);
+          card
+            .querySelector('[data-action="collapse"]')
+            ?.setAttribute('aria-expanded', String(!collapsed));
+          delete card.dataset.tabsOriginalCollapsed;
+        }
+      }
+    }
+    $$('[data-view-mode]', el.resultsMeta).forEach((button) => {
+      button.classList.toggle('active', button.dataset.viewMode === state.viewMode);
+    });
+    findBar?.refresh();
+    updateActiveNav();
   }
 
   function renderResultNav(hits) {
@@ -1071,6 +1253,7 @@ table,td,th{border-color:var(--doc-hr)!important}
       chip.className = 'nav-chip';
       chip.dataset.dictId = hit.dictId;
       chip.innerHTML = '<span class="nav-dot"></span><span class="nav-name"></span>';
+      chip.querySelector('.nav-dot').style.setProperty('--dict-accent', dictAccentColor(hit.dictId));
       chip.querySelector('.nav-name').textContent = hit.dictName || '词典';
       chip.title = hit.dictName || '';
       chip.addEventListener('click', () => focusDictionary(hit.dictId));
@@ -1085,6 +1268,7 @@ table,td,th{border-color:var(--doc-hr)!important}
         chip.className = 'nav-chip nav-missing';
         chip.dataset.dictId = dict.id;
         chip.innerHTML = '<span class="nav-dot"></span><span class="nav-name"></span>';
+        chip.querySelector('.nav-dot').style.setProperty('--dict-accent', dictAccentColor(dict.id));
         chip.querySelector('.nav-name').textContent = dict.name || '词典';
         chip.title = `${dict.name || '词典'}：未收录`;
         chip.addEventListener('click', () => {
@@ -1112,7 +1296,7 @@ table,td,th{border-color:var(--doc-hr)!important}
   }
 
   function updateActiveNav() {
-    const cards = $$('.result-card', el.resultsList);
+    const cards = $$('.result-card', el.resultsList).filter((card) => !card.hidden);
     if (!cards.length) return;
     const threshold = el.results.getBoundingClientRect().top + 48;
     let activeId = cards[0].dataset.dictId;
@@ -1131,6 +1315,8 @@ table,td,th{border-color:var(--doc-hr)!important}
     clearObservers();
     el.resultsList.replaceChildren();
     el.resultsMeta.hidden = true;
+    el.dictTabs.hidden = true;
+    el.dictTabs.replaceChildren();
     el.resultNav.hidden = true;
     el.resultNav.replaceChildren();
     el.welcome.hidden = true;
@@ -1175,18 +1361,12 @@ table,td,th{border-color:var(--doc-hr)!important}
     el.statusQuery.textContent = enabled
       ? `未找到 · ${formatDuration(elapsed)}`
       : '没有启用的词典';
+    findBar?.refresh();
 
     if (!enabled) return;
 
-    const prefix = Array.from(word).slice(0, 2).join('');
-    if (!prefix) return;
-    try {
-      const items = await invoke('suggest', { prefix, tags: activeTags() });
-      if (state.query !== word) return;
-      const filtered = (Array.isArray(items) ? items : [])
-        .filter((item) => item.word.toLowerCase() !== word.toLowerCase())
-        .slice(0, 10);
-      for (const item of filtered) {
+    const renderChips = (items) => {
+      for (const item of items) {
         const chip = document.createElement('button');
         chip.className = 'chip';
         chip.textContent = item.word;
@@ -1194,6 +1374,38 @@ table,td,th{border-color:var(--doc-hr)!important}
         chip.addEventListener('click', () => runSearch(item.word));
         chips.append(chip);
       }
+    };
+    const filterItems = (items) =>
+      (Array.isArray(items) ? items : [])
+        .filter((item) => item.word.toLowerCase() !== word.toLowerCase())
+        .slice(0, 10);
+
+    let fuzzy = [];
+    try {
+      fuzzy = filterItems(
+        await invoke('fuzzy_suggest', { word, tags: activeTags() })
+      );
+    } catch {
+      fuzzy = [];
+    }
+    if (state.query !== word) return;
+    if (fuzzy.length) {
+      const label = document.createElement('div');
+      label.className = 'suggest-label';
+      label.textContent = '你是不是想查：';
+      chips.before(label);
+      renderChips(fuzzy);
+      return;
+    }
+
+    const prefix = Array.from(word).slice(0, 2).join('');
+    if (!prefix) return;
+    try {
+      const items = filterItems(
+        await invoke('suggest', { prefix, tags: activeTags() })
+      );
+      if (state.query !== word) return;
+      renderChips(items);
     } catch {
       /* suggestions are best-effort */
     }
@@ -1205,12 +1417,18 @@ table,td,th{border-color:var(--doc-hr)!important}
     const card = document.createElement('article');
     card.className = 'result-card';
     card.dataset.dictId = hit.dictId;
+    card.tabIndex = -1;
     card._hit = hit;
+    const word = hit.headword || state.query;
+    const starred = wordbook.hasWord(word);
     card.innerHTML = `
       <header class="result-head">
         <div class="result-dict"><span class="book-dot"></span><span></span></div>
         <div class="result-headword"></div>
         <div class="result-actions">
+          <button class="icon-btn" data-action="prev-entry" title="上一词条" aria-label="上一词条">${icon('back')}</button>
+          <button class="icon-btn" data-action="next-entry" title="下一词条" aria-label="下一词条">${icon('forward')}</button>
+          <button class="icon-btn${starred ? ' starred' : ''}" data-action="star" title="收藏到生词本" aria-label="收藏到生词本">${icon('star')}</button>
           <button class="icon-btn" data-action="copy" title="复制释义" aria-label="复制释义">${icon('copy')}</button>
           <button class="icon-btn" data-action="collapse" title="收起/展开" aria-label="收起或展开" aria-expanded="true">${icon('chevron')}</button>
         </div>
@@ -1223,6 +1441,7 @@ table,td,th{border-color:var(--doc-hr)!important}
         </div>
       </div>
     `;
+    card.querySelector('.book-dot').style.setProperty('--dict-accent', dictAccentColor(hit.dictId));
     card.querySelector('.result-dict span:last-child').textContent = hit.dictName || '词典';
     const headword = card.querySelector('.result-headword');
     headword.textContent = hit.headword || '';
@@ -1286,7 +1505,7 @@ table,td,th{border-color:var(--doc-hr)!important}
     iframe.className = 'entry-frame';
     iframe.setAttribute('sandbox', 'allow-same-origin');
     iframe.setAttribute('referrerpolicy', 'no-referrer');
-    iframe.srcdoc = buildDocument(hit.html || '<p>（空释义）</p>', hit.dictId);
+    iframe.srcdoc = buildDocument(hit.html || '<p>（空释义）</p>', hit.dictId, hit.headword || '');
 
     card._framePromise = new Promise((resolve) => {
       card._resolveFrame = resolve;
@@ -1299,6 +1518,7 @@ table,td,th{border-color:var(--doc-hr)!important}
         bindFrame(iframe, hit, card);
         const observer = sizeFrame(card, iframe);
         if (observer) state.frameObservers.add(observer);
+        if (findBar?.isOpen()) findBar.refresh();
         card._resolveFrame?.(iframe);
       },
       { once: true }
@@ -1468,6 +1688,61 @@ table,td,th{border-color:var(--doc-hr)!important}
     if (!collapsed) ensureFrame(card);
   }
 
+  async function navigateAdjacent(card, delta) {
+    const hit = card?._hit;
+    if (!hit) return;
+    try {
+      const nextWord = await invoke('adjacent_entry', {
+        dictId: hit.dictId,
+        headword: hit.headword || state.query,
+        delta,
+      });
+      if (nextWord) {
+        runSearch(nextWord);
+        return;
+      }
+      toast(delta < 0 ? '已是第一条词条' : '已是最后一条词条', 'info', 1800);
+    } catch (error) {
+      toast(`查询相邻词条失败：${error}`, 'error', 2400);
+    }
+  }
+
+  function syncStarredStates() {
+    $$('.result-card', el.resultsList).forEach((card) => {
+      if (!card._hit) return;
+      const word = card._hit.headword || state.query;
+      const button = card.querySelector('[data-action="star"]');
+      if (button) button.classList.toggle('starred', wordbook.hasWord(word));
+    });
+  }
+
+  function toggleStarCard(card) {
+    const hit = card?._hit;
+    if (!hit) return;
+    const word = hit.headword || state.query;
+    if (!word) return;
+    let snippet = '';
+    const frameDoc = card._frame?.contentDocument;
+    if (frameDoc?.body?.innerText) snippet = frameDoc.body.innerText;
+    if (!snippet && hit.html) {
+      const doc = new DOMParser().parseFromString(hit.html, 'text/html');
+      snippet = doc.body?.textContent || '';
+    }
+    snippet = snippet.replace(/\s+/g, ' ').trim().slice(0, 160);
+    const result = wordbook.toggleWord({
+      word,
+      dictName: hit.dictName || '',
+      snippet,
+    });
+    syncStarredStates();
+    renderWordbook();
+    toast(
+      result.added ? `已收藏「${word}」` : `已取消收藏「${word}」`,
+      result.added ? 'success' : 'info',
+      1800
+    );
+  }
+
   async function copyCard(card) {
     const hit = card?._hit;
     if (!hit) return;
@@ -1630,6 +1905,7 @@ table,td,th{border-color:var(--doc-hr)!important}
   }
 
   async function focusDictionary(id) {
+    if (state.viewMode === 'tabs') setActiveTab(id);
     const seq = ++focusSeq;
     const cards = $$('.result-card', el.resultsList);
     const index = cards.findIndex((item) => item.dataset.dictId === id);
@@ -1638,15 +1914,13 @@ table,td,th{border-color:var(--doc-hr)!important}
       return;
     }
     const card = cards[index];
-    const preceding = cards.slice(0, index + 1);
-    for (const item of preceding) {
-      if (!item.classList.contains('collapsed')) continue;
-      item.classList.remove('collapsed');
-      item.querySelector('[data-action="collapse"]')?.setAttribute('aria-expanded', 'true');
+    if (card.classList.contains('collapsed')) {
+      card.classList.remove('collapsed');
+      card.querySelector('[data-action="collapse"]')?.setAttribute('aria-expanded', 'true');
     }
     try {
-      await Promise.all(preceding.map((item) => ensureFrame(item)));
-      await waitForStableLayout(cards.slice(0, index + 1));
+      await ensureFrame(card);
+      await waitForStableLayout([card]);
     } catch {
       /* scrolling still works with partially loaded frames */
     }
@@ -1665,13 +1939,24 @@ table,td,th{border-color:var(--doc-hr)!important}
 
   /* ============================== definition document ============================== */
 
-  function buildDocument(html, dictId) {
+  function buildDocument(html, dictId, headword = '') {
+    const key = `${dictId}\0${headword}\0${resolvedContentTheme()}\0${state.settings.fontSize}\0${state.settings.lineHeight}\0${String(html || '').length}`;
+    if (docCache.has(key)) {
+      const cached = docCache.get(key);
+      docCache.delete(key);
+      docCache.set(key, cached);
+      return cached;
+    }
+
     const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
     sanitizeDocument(doc);
+    const dark = resolvedContentTheme() === 'dark';
 
     const headParts = [];
     doc.querySelectorAll('style').forEach((style) => {
-      style.textContent = rewriteCssUrls(style.textContent || '', dictId);
+      let css = rewriteCssUrls(style.textContent || '', dictId);
+      if (dark) css = remapCssForDark(css);
+      style.textContent = css;
       headParts.push(style.outerHTML);
       style.remove();
     });
@@ -1694,10 +1979,26 @@ table,td,th{border-color:var(--doc-hr)!important}
     rewriteLinks(doc, dictId);
     rewriteResources(doc, dictId);
 
+    if (dark) {
+      doc.querySelectorAll('[style]').forEach((node) => {
+        node.setAttribute(
+          'style',
+          remapInlineStyleForDark(node.getAttribute('style') || '')
+        );
+      });
+    }
+
     const body = doc.body ? doc.body.innerHTML : '';
-    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${baseCss()}</style>${headParts.join(
+    const result = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${baseCss()}</style>${headParts.join(
       ''
     )}<style>${contentOverrideCss()}</style></head><body><div class="moedict-entry">${body}</div></body></html>`;
+
+    if (docCache.size >= DOC_CACHE_LIMIT) {
+      const oldest = docCache.keys().next().value;
+      if (oldest !== undefined) docCache.delete(oldest);
+    }
+    docCache.set(key, result);
+    return result;
   }
 
   function sanitizeDocument(doc) {
@@ -2318,11 +2619,158 @@ table,td,th{border-color:var(--doc-hr)!important}
     });
   }
 
+  function setSidebarMode(mode) {
+    state.sidebarMode = mode === 'wordbook' ? 'wordbook' : 'dicts';
+    $$('[data-sidebar-mode]', el.sidebarMode).forEach((button) => {
+      const active = button.dataset.sidebarMode === state.sidebarMode;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-selected', String(active));
+    });
+    el.dictPane.hidden = state.sidebarMode !== 'dicts';
+    el.wordbookPane.hidden = state.sidebarMode !== 'wordbook';
+    if (state.sidebarMode === 'wordbook') renderWordbook();
+  }
+
+  function renderWordbook() {
+    const items = wordbook.loadWordbook();
+    el.wordbookCount.textContent = `(${items.length})`;
+    const filter = state.wordbookFilter.trim().toLowerCase();
+    const visible = filter
+      ? items.filter(
+          (item) =>
+            item.word.toLowerCase().includes(filter) ||
+            (item.dictName || '').toLowerCase().includes(filter) ||
+            (item.snippet || '').toLowerCase().includes(filter)
+        )
+      : items;
+
+    el.wordbookList.replaceChildren();
+    for (const item of visible) {
+      const row = document.createElement('div');
+      row.className = 'wordbook-item';
+      row.dataset.word = item.word;
+      row.setAttribute('role', 'listitem');
+      row.tabIndex = 0;
+      row.innerHTML = `
+        <div class="wordbook-main">
+          <div class="wordbook-word"></div>
+          ${item.snippet ? '<div class="wordbook-snippet"></div>' : ''}
+          ${item.dictName ? '<div class="wordbook-dict"></div>' : ''}
+        </div>
+        <button type="button" class="icon-btn wordbook-delete" data-role="delete" title="移除" aria-label="移除">${icon('x')}</button>
+      `;
+      row.querySelector('.wordbook-word').textContent = item.word;
+      if (item.snippet) row.querySelector('.wordbook-snippet').textContent = item.snippet;
+      if (item.dictName) row.querySelector('.wordbook-dict').textContent = item.dictName;
+      el.wordbookList.append(row);
+    }
+    el.wordbookEmpty.hidden = visible.length > 0;
+    if (!visible.length) {
+      el.wordbookEmpty.textContent = items.length ? '没有匹配的生词' : '还没有收藏单词';
+    }
+  }
+
+  function reviewWordbook() {
+    const items = wordbook.loadWordbook();
+    if (!items.length) {
+      toast('生词本还是空的', 'info', 1800);
+      return;
+    }
+    const pick = items[Math.floor(Math.random() * items.length)];
+    runSearch(pick.word);
+  }
+
+  function exportWordbook() {
+    const items = wordbook.loadWordbook();
+    if (!items.length) {
+      toast('生词本还是空的', 'info', 1800);
+      return;
+    }
+    const tsv = wordbook.exportAnkiTsv(items);
+    const blob = new Blob([tsv], { type: 'text/tab-separated-values;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'moedict-wordbook.tsv';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`已导出 ${items.length} 个生词`, 'success', 2200);
+  }
+
+  function shortcutsDialog() {
+    openModal('快捷键', ({ body, actions, close }) => {
+      const shortcuts = [
+        ['聚焦搜索框', ['Ctrl', 'L / K']],
+        ['在释义中查找', ['Ctrl', 'F']],
+        ['后退 / 前进历史', ['Alt', '← / →']],
+        ['朗读当前结果发音', ['Alt', 'S']],
+        ['下一条 / 上一条结果', ['J', 'K']],
+        ['显示 / 隐藏侧栏', ['Ctrl', 'B']],
+        ['显示 / 隐藏结果导航', ['Ctrl', 'Shift', 'N']],
+        ['打开设置', ['Ctrl', ',']],
+        ['添加 MDX 词典', ['Ctrl', 'O']],
+        ['查看快捷键帮助', ['?']],
+        ['关闭弹窗 / 清空搜索', ['Esc']],
+      ];
+      body.innerHTML = `<div class="shortcut-list">${shortcuts
+        .map(
+          ([label, keys]) =>
+            `<div class="shortcut-row"><span>${escapeHtml(label)}</span><span class="shortcut-keys">${keys
+              .map((key) => `<kbd>${escapeHtml(key)}</kbd>`)
+              .join('')}</span></div>`
+        )
+        .join('')}</div>`;
+      actions.append(modalButton('关闭', 'btn-primary', close));
+    });
+  }
+
+  function playFirstSound() {
+    const cards = $$('.result-card', el.resultsList);
+    for (const card of cards) {
+      if (card.hidden || card.classList.contains('collapsed')) continue;
+      const doc = card._frame?.contentDocument;
+      const node = doc?.querySelector('[data-sound]');
+      const sound = node?.getAttribute('data-sound') || '';
+      if (!sound) continue;
+      playSound(card.dataset.dictId, sound);
+      return;
+    }
+    toast('当前结果中没有可播放的发音', 'info', 2000);
+  }
+
+  function moveCardFocus(delta) {
+    const cards = $$('.result-card', el.resultsList).filter((card) => !card.hidden);
+    if (!cards.length) return;
+    let next;
+    if (state.cardFocusIndex < 0 || state.cardFocusIndex >= cards.length) {
+      next = delta > 0 ? 0 : cards.length - 1;
+    } else {
+      next = Math.max(0, Math.min(cards.length - 1, state.cardFocusIndex + delta));
+    }
+    state.cardFocusIndex = next;
+    const card = cards[next];
+    card.focus({ preventScroll: true });
+    const top =
+      card.getBoundingClientRect().top -
+      el.results.getBoundingClientRect().top +
+      el.results.scrollTop -
+      8;
+    scrollResultsTo(top);
+    card.classList.remove('flash');
+    void card.offsetWidth;
+    card.classList.add('flash');
+  }
+
   function settingsDialog() {
     openModal('设置', ({ body, actions, close }) => {
       const settings = state.settings;
       let themeChoice = settings.theme || 'system';
-      let contentChoice = state.contentTheme || 'alwaysLight';
+      let contentChoice = state.contentTheme || settings.contentTheme || 'alwaysLight';
+      const lineHeightValue = Number(settings.lineHeight) || 1.68;
+      let readingWidthChoice = Number(settings.readingWidth) || 0;
+      if (![0, 760, 920].includes(readingWidthChoice)) readingWidthChoice = 0;
       const info = state.appInfo || {};
       body.innerHTML = `
         <div class="field">
@@ -2338,6 +2786,7 @@ table,td,th{border-color:var(--doc-hr)!important}
           <div class="segmented" id="content-theme-seg">
             <button data-content-theme="alwaysLight">始终浅色</button>
             <button data-content-theme="followApp">跟随外壳</button>
+            <button data-content-theme="sepia">羊皮纸</button>
             <button data-content-theme="alwaysDark">始终深色</button>
           </div>
           <p class="modal-note">默认「始终浅色」保持原有纸面样式；深色仅作用于释义内容。</p>
@@ -2347,6 +2796,21 @@ table,td,th{border-color:var(--doc-hr)!important}
           <div class="field-row">
             <input id="font-range" type="range" min="12" max="24" step="1" value="${Number(settings.fontSize) || 16}">
             <span class="range-value" id="font-value">${Number(settings.fontSize) || 16}px</span>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">释义行高</span>
+          <div class="field-row">
+            <input id="line-height-range" type="range" min="1.4" max="2.0" step="0.05" value="${lineHeightValue}">
+            <span class="range-value" id="line-height-value">${lineHeightValue.toFixed(2)}</span>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">阅读宽度</span>
+          <div class="segmented" id="reading-width-seg">
+            <button data-reading-width="0">自适应</button>
+            <button data-reading-width="760">舒适</button>
+            <button data-reading-width="920">宽屏</button>
           </div>
         </div>
         <div class="field">
@@ -2371,6 +2835,10 @@ table,td,th{border-color:var(--doc-hr)!important}
           <div class="switch-row">
             <div class="switch-text"><strong>显示未收录的词典</strong><span>结果中列出没有命中词条的词典</span></div>
             <input class="switch" id="show-all" type="checkbox" ${settings.showAllDicts ? 'checked' : ''}>
+          </div>
+          <div class="switch-row">
+            <div class="switch-text"><strong>紧凑侧栏</strong><span>缩小侧栏词典列表的密度</span></div>
+            <input class="switch" id="compact-sidebar" type="checkbox" ${settings.compactSidebar ? 'checked' : ''}>
           </div>
         </div>
         <div class="section-title">数据位置</div>
@@ -2416,6 +2884,29 @@ table,td,th{border-color:var(--doc-hr)!important}
         fontValue.textContent = `${fontRange.value}px`;
       });
 
+      const lineHeightRange = body.querySelector('#line-height-range');
+      const lineHeightValueEl = body.querySelector('#line-height-value');
+      lineHeightRange.addEventListener('input', () => {
+        lineHeightValueEl.textContent = Number(lineHeightRange.value).toFixed(2);
+      });
+
+      const readingSeg = body.querySelector('#reading-width-seg');
+      const paintReading = () => {
+        readingSeg.querySelectorAll('button').forEach((button) => {
+          button.classList.toggle(
+            'active',
+            Number(button.dataset.readingWidth) === readingWidthChoice
+          );
+        });
+      };
+      paintReading();
+      readingSeg.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-reading-width]');
+        if (!button) return;
+        readingWidthChoice = Number(button.dataset.readingWidth) || 0;
+        paintReading();
+      });
+
       const suggestRange = body.querySelector('#suggest-range');
       const suggestValue = body.querySelector('#suggest-value');
       suggestRange.addEventListener('input', () => {
@@ -2430,6 +2921,7 @@ table,td,th{border-color:var(--doc-hr)!important}
 
       const autoIndex = body.querySelector('#auto-index');
       const showAll = body.querySelector('#show-all');
+      const compactSidebar = body.querySelector('#compact-sidebar');
 
       actions.append(
         modalButton('全部重建索引', 'btn-ghost', async () => {
@@ -2450,7 +2942,11 @@ table,td,th{border-color:var(--doc-hr)!important}
         modalButton('保存设置', 'btn-primary', async () => {
           const next = {
             theme: themeChoice,
+            contentTheme: contentChoice,
             fontSize: Number(fontRange.value) || 16,
+            lineHeight: Number(lineHeightRange.value) || 1.68,
+            readingWidth: readingWidthChoice,
+            compactSidebar: compactSidebar.checked,
             suggestionLimit: Number(suggestRange.value) || 12,
             defaultExpanded: Number(expandRange.value) || 0,
             autoIndex: autoIndex.checked,
@@ -2460,6 +2956,8 @@ table,td,th{border-color:var(--doc-hr)!important}
             state.settings = { ...state.settings, ...(await invoke('set_settings', { settings: next })) };
             saveContentTheme(contentChoice);
             applyTheme();
+            applyLayoutSettings();
+            clearDocCache();
             close();
             toast('设置已保存', 'success', 1800);
             if (state.query) runSearch(state.query);
@@ -2521,6 +3019,50 @@ table,td,th{border-color:var(--doc-hr)!important}
     el.historyBack.addEventListener('click', () => navigateHistory(-1));
     el.historyForward.addEventListener('click', () => navigateHistory(1));
     el.settingsBtn.addEventListener('click', settingsDialog);
+    el.helpBtn.addEventListener('click', shortcutsDialog);
+
+    el.sidebarMode.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-sidebar-mode]');
+      if (!button) return;
+      setSidebarMode(button.dataset.sidebarMode);
+    });
+    el.wordbookFilter.addEventListener('input', () => {
+      state.wordbookFilter = el.wordbookFilter.value;
+      renderWordbook();
+    });
+    el.wordbookReview.addEventListener('click', reviewWordbook);
+    el.wordbookExport.addEventListener('click', exportWordbook);
+    el.wordbookList.addEventListener('click', (event) => {
+      const item = event.target.closest('.wordbook-item');
+      if (!item) return;
+      const word = item.dataset.word || '';
+      if (event.target.closest('.wordbook-delete')) {
+        event.stopPropagation();
+        if (wordbook.removeWord(word)) {
+          renderWordbook();
+          syncStarredStates();
+          toast(`已移除「${word}」`, 'info', 1600);
+        }
+        return;
+      }
+      if (word) runSearch(word);
+    });
+    el.wordbookList.addEventListener('keydown', (event) => {
+      const item = event.target.closest('.wordbook-item');
+      if (!item) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        const word = item.dataset.word || '';
+        if (word) runSearch(word);
+      } else if (event.key === 'Delete' || event.key === 'Backspace') {
+        event.preventDefault();
+        const word = item.dataset.word || '';
+        if (word && wordbook.removeWord(word)) {
+          renderWordbook();
+          syncStarredStates();
+        }
+      }
+    });
 
     el.results.addEventListener('scroll', scheduleNavUpdate, { passive: true });
     for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
@@ -2684,6 +3226,16 @@ table,td,th{border-color:var(--doc-hr)!important}
       const card = event.target.closest('.result-card');
       if (!card) return;
       const action = event.target.closest('[data-action]')?.dataset.action;
+      if (action === 'prev-entry' || action === 'next-entry') {
+        event.preventDefault();
+        navigateAdjacent(card, action === 'prev-entry' ? -1 : 1);
+        return;
+      }
+      if (action === 'star') {
+        event.preventDefault();
+        toggleStarCard(card);
+        return;
+      }
       if (action === 'copy') {
         event.preventDefault();
         copyCard(card);
@@ -2700,6 +3252,12 @@ table,td,th{border-color:var(--doc-hr)!important}
     });
 
     el.resultsMeta.addEventListener('click', (event) => {
+      const viewButton = event.target.closest('[data-view-mode]');
+      if (viewButton) {
+        saveViewMode(viewButton.dataset.viewMode);
+        applyViewMode();
+        return;
+      }
       const action = event.target.closest('[data-action]')?.dataset.action;
       if (action === 'expand-all') {
         $$('.result-card', el.resultsList).forEach((card) => {
@@ -2807,6 +3365,11 @@ table,td,th{border-color:var(--doc-hr)!important}
       navigateHistory(key === 'arrowleft' ? -1 : 1);
       return;
     }
+    if (event.altKey && !mod && key === 's') {
+      event.preventDefault();
+      playFirstSound();
+      return;
+    }
     if (mod && key === ',') {
       event.preventDefault();
       settingsDialog();
@@ -2819,6 +3382,10 @@ table,td,th{border-color:var(--doc-hr)!important}
       return;
     }
     if (key === 'escape') {
+      if (findBar?.isOpen()) {
+        findBar.close();
+        return;
+      }
       if (!el.menuLayer.hidden) {
         closeMenu();
         return;
@@ -2835,6 +3402,25 @@ table,td,th{border-color:var(--doc-hr)!important}
         resetToWelcome();
       }
       return;
+    }
+    const targetEl = event.target instanceof Element ? event.target : null;
+    const inFindBar = Boolean(targetEl?.closest('.findbar'));
+    if (!mod && !event.altKey && !inFindBar && !isEditable(event.target)) {
+      if (key === '?') {
+        event.preventDefault();
+        shortcutsDialog();
+        return;
+      }
+      if (!event.shiftKey && key === 'j') {
+        event.preventDefault();
+        moveCardFocus(1);
+        return;
+      }
+      if (!event.shiftKey && key === 'k') {
+        event.preventDefault();
+        moveCardFocus(-1);
+        return;
+      }
     }
     if (key === '/' && !isEditable(event.target) && el.modalLayer.hidden) {
       event.preventDefault();
@@ -2908,20 +3494,41 @@ table,td,th{border-color:var(--doc-hr)!important}
 
   async function init() {
     bindEvents();
+    findBar = createFindBar({
+      resultsEl: el.results,
+      scrollTo: (top) => scrollResultsTo(top),
+    });
     state.history = loadHistory();
     state.contentTheme = loadContentTheme();
+    state.viewMode = loadViewMode();
     state.navPaneOpen = loadNavPane();
     state.sidebarOpen = loadSidebar();
     applyTheme();
+    applyLayoutSettings();
     setNavPane(state.navPaneOpen);
     setSidebar(state.sidebarOpen);
+    setSidebarMode(state.sidebarMode);
     updateHistoryButtons();
     try {
       state.appInfo = await invoke('app_info');
       state.resourceBase = state.appInfo?.resourceBase || state.resourceBase;
       const settings = await invoke('get_settings');
       state.settings = { ...DEFAULTS, ...(settings || {}) };
+      const fromSettings = normalizeContentTheme(state.settings.contentTheme);
+      if (fromSettings) {
+        state.contentTheme = fromSettings;
+        state.settings.contentTheme = fromSettings;
+        try {
+          localStorage.setItem(CONTENT_THEME_KEY, fromSettings);
+        } catch {
+          /* ignore */
+        }
+      } else {
+        state.settings.contentTheme = state.contentTheme;
+      }
       applyTheme();
+      applyLayoutSettings();
+      renderWordbook();
       await setupTauriListeners();
       await refreshDicts();
       renderRecent();

@@ -34,6 +34,7 @@
   --shadow-md: 0 2px 6px rgba(54, 41, 20, 0.06), 0 16px 40px rgba(54, 41, 20, 0.08);
   --shadow-lg: 0 24px 70px rgba(40, 30, 14, 0.18);
   --radius: 14px;
+  --reading-width: 1020px;
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --font-serif: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC",
@@ -77,6 +78,12 @@ html[data-content-theme="dark"] {
   --content-bg: #1c1f27;
   --content-text: #e9e5da;
   --content-border: #3a3f4b;
+}
+
+html[data-content-theme="sepia"] {
+  --content-bg: #f6f0e2;
+  --content-text: #2b2418;
+  --content-border: #e3d7c0;
 }
 
 * {
@@ -310,6 +317,182 @@ button {
   text-transform: uppercase;
 }
 
+#sidebar.compact-sidebar {
+  padding: 10px 8px 8px;
+}
+
+#sidebar.compact-sidebar .brand {
+  padding: 0 6px 10px;
+  gap: 8px;
+}
+
+#sidebar.compact-sidebar .brand-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+#sidebar.compact-sidebar .brand-text strong {
+  font-size: 15px;
+}
+
+#sidebar.compact-sidebar .brand-text span {
+  display: none;
+}
+
+#sidebar.compact-sidebar .dict-row {
+  grid-template-columns: 12px 15px minmax(0, 1fr) 20px;
+  gap: 5px;
+  min-height: 36px;
+  padding: 3px 5px;
+}
+
+#sidebar.compact-sidebar .dict-name {
+  font-size: 12px;
+}
+
+#sidebar.compact-sidebar .dict-meta {
+  font-size: 10px;
+}
+
+#sidebar.compact-sidebar .dict-filter {
+  height: 30px;
+  margin-bottom: 7px;
+}
+
+#sidebar.compact-sidebar .sidebar-mode {
+  margin-bottom: 8px;
+}
+
+.segmented.sidebar-mode {
+  display: flex;
+  margin: 0 4px 12px;
+}
+
+.sidebar-mode button {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 8px;
+}
+
+.sidebar-mode .mode-count {
+  color: var(--faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-mode button.active .mode-count {
+  color: var(--accent-ink);
+}
+
+.dict-pane,
+.wordbook-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.wordbook-actions {
+  display: flex;
+  gap: 6px;
+  padding: 0 3px 8px;
+}
+
+.wordbook-actions .btn {
+  flex: 1;
+  padding: 6px 8px;
+  font-size: 11.5px;
+}
+
+.wordbook-actions .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.wordbook-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 2px 12px;
+}
+
+.wordbook-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 8px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.wordbook-item:hover,
+.wordbook-item:focus-visible {
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+
+.wordbook-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.wordbook-word {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wordbook-snippet {
+  display: -webkit-box;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.wordbook-dict {
+  margin-top: 2px;
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.wordbook-delete {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  opacity: 0.35;
+}
+
+.wordbook-delete .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.wordbook-item:hover .wordbook-delete,
+.wordbook-delete:focus-visible {
+  opacity: 1;
+}
+
+.wordbook-delete:hover {
+  color: var(--err);
+}
+
+.wordbook-empty {
+  padding: 26px 12px;
+  color: var(--faint);
+  font-size: 12px;
+  text-align: center;
+}
+
 .dict-filter {
   display: flex;
   align-items: center;
@@ -526,6 +709,14 @@ button {
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.dict-accent {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--dict-accent, var(--gold));
 }
 
 .dict-name {
@@ -1168,9 +1359,10 @@ button {
 
 .results-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  max-width: 1020px;
+  max-width: var(--reading-width, 1020px);
   margin: 6px auto 14px;
   color: var(--faint);
   font-size: 12px;
@@ -1251,7 +1443,7 @@ button {
   height: 7px;
   flex: none;
   border-radius: 50%;
-  background: var(--gold);
+  background: var(--dict-accent, var(--gold));
 }
 
 .nav-all {
@@ -1271,8 +1463,53 @@ button {
 }
 
 .results-list {
-  max-width: 1020px;
+  max-width: var(--reading-width, 1020px);
   margin: 0 auto;
+}
+
+.dict-tabs {
+  display: flex;
+  gap: 6px;
+  max-width: var(--reading-width, 1020px);
+  margin: 0 auto 14px;
+  padding: 1px 1px 3px;
+  overflow-x: auto;
+}
+
+.dict-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+
+.dict-tab:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.dict-tab.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+
+.view-seg {
+  padding: 2px;
+}
+
+.view-seg button {
+  padding: 3px 9px;
+  font-size: 11px;
 }
 
 .result-card {
@@ -1312,7 +1549,7 @@ button {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--gold);
+  background: var(--dict-accent, var(--gold));
 }
 
 .result-dict span {
@@ -1356,6 +1593,25 @@ button {
 .result-actions .icon-btn .icon {
   width: 15px;
   height: 15px;
+}
+
+.result-actions .icon-btn.starred {
+  color: var(--gold);
+  opacity: 1;
+}
+
+.result-actions .icon-btn.starred .icon {
+  fill: currentColor;
+  stroke: currentColor;
+}
+
+.result-card:focus {
+  outline: none;
+}
+
+.result-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .chevron {
@@ -1507,6 +1763,17 @@ button {
 
 .no-results .chips {
   margin-top: 20px;
+}
+
+.no-results .suggest-label {
+  margin-top: 22px;
+  color: var(--muted);
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+}
+
+.no-results .suggest-label + .chips {
+  margin-top: 8px;
 }
 
 /* ============================== statusbar ============================== */
@@ -1662,6 +1929,60 @@ button {
 
 .toast.leaving {
   animation: fade-out 0.2s ease-in forwards;
+}
+
+.findbar {
+  position: fixed;
+  top: 18px;
+  right: 24px;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  animation: pop-in 0.12s ease-out;
+}
+
+.findbar-icon {
+  width: 15px;
+  height: 15px;
+  color: var(--faint);
+}
+
+.findbar-input {
+  width: 190px;
+  height: 28px;
+  padding: 0 4px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 13px;
+}
+
+.findbar-input::placeholder {
+  color: var(--faint);
+}
+
+.findbar-count {
+  min-width: 44px;
+  color: var(--faint);
+  font-size: 11px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.findbar-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.findbar-btn .icon {
+  width: 14px;
+  height: 14px;
 }
 
 .menu-layer {
@@ -1941,6 +2262,49 @@ button {
   color: var(--muted);
   font-size: 12.5px;
   line-height: 1.7;
+}
+
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 0;
+  border-bottom: 1px dashed color-mix(in srgb, var(--border) 80%, transparent);
+}
+
+.shortcut-row:last-child {
+  border-bottom: 0;
+}
+
+.shortcut-row > span {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.shortcut-keys kbd {
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  white-space: nowrap;
 }
 
 .modal-note strong {

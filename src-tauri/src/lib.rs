@@ -55,6 +55,8 @@ pub fn run() {
             commands::set_dictionary_tags,
             commands::reorder_dictionaries,
             commands::query_nth,
+            commands::adjacent_entry,
+            commands::fuzzy_suggest,
             commands::reindex_dictionary,
             commands::reindex_all,
             commands::cancel_index,

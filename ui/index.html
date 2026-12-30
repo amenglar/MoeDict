@@ -31,6 +31,9 @@
     <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.2" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19Z"/><path d="M12 9v5M12 17.2v.3"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8Z"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 1 1 3.8 2.3c-.9.5-1.3 1-1.3 2M12 16.8v.3"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 11.5 12 16l4.5-4.5M5 19h14"/></symbol>
   </svg>
 
   <div id="app">
@@ -43,22 +46,45 @@
         </div>
       </div>
 
-      <div class="dict-filter">
-        <svg class="icon"><use href="#i-filter"/></svg>
-        <input id="dict-filter" type="search" placeholder="筛选词典" autocomplete="off" spellcheck="false" />
+      <div class="segmented sidebar-mode" id="sidebar-mode" role="tablist" aria-label="侧栏模式">
+        <button type="button" data-sidebar-mode="dicts" class="active" role="tab" aria-selected="true">词典</button>
+        <button type="button" data-sidebar-mode="wordbook" role="tab" aria-selected="false">生词本 <span id="wordbook-count" class="mode-count">(0)</span></button>
       </div>
-      <div class="dict-tags" id="dict-tags" role="group" aria-label="按标签筛选"></div>
 
-      <div class="dict-list" id="dict-list" role="list" aria-label="词典列表"></div>
+      <div class="dict-pane" id="dict-pane">
+        <div class="dict-filter">
+          <svg class="icon"><use href="#i-filter"/></svg>
+          <input id="dict-filter" type="search" placeholder="筛选词典" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="dict-tags" id="dict-tags" role="group" aria-label="按标签筛选"></div>
 
-      <div class="dict-empty" id="dict-empty" hidden>
-        <div class="empty-mark"><svg class="icon"><use href="#i-book"/></svg></div>
-        <p>还没有添加词典</p>
-        <button class="btn btn-primary" data-action="pick-files">添加 MDX 文件</button>
-        <button class="btn btn-ghost" data-action="pick-folder">扫描文件夹</button>
+        <div class="dict-list" id="dict-list" role="list" aria-label="词典列表"></div>
+
+        <div class="dict-empty" id="dict-empty" hidden>
+          <div class="empty-mark"><svg class="icon"><use href="#i-book"/></svg></div>
+          <p>还没有添加词典</p>
+          <button class="btn btn-primary" data-action="pick-files">添加 MDX 文件</button>
+          <button class="btn btn-ghost" data-action="pick-folder">扫描文件夹</button>
+        </div>
+      </div>
+
+      <div class="wordbook-pane" id="wordbook-pane" hidden>
+        <div class="dict-filter">
+          <svg class="icon"><use href="#i-search"/></svg>
+          <input id="wordbook-filter" type="search" placeholder="搜索生词本" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="wordbook-actions">
+          <button type="button" class="btn btn-ghost" id="wordbook-review"><svg class="icon"><use href="#i-dice"/></svg>随机复习</button>
+          <button type="button" class="btn btn-ghost" id="wordbook-export"><svg class="icon"><use href="#i-download"/></svg>导出 Anki</button>
+        </div>
+        <div class="wordbook-list" id="wordbook-list" role="list" aria-label="生词本列表"></div>
+        <div class="wordbook-empty" id="wordbook-empty" hidden>还没有收藏单词</div>
       </div>
 
       <div class="sidebar-footer">
+        <button id="help-btn" class="icon-btn" title="快捷键 (?)" aria-label="快捷键">
+          <svg class="icon"><use href="#i-help"/></svg>
+        </button>
         <button id="settings-btn" class="icon-btn" title="设置 (Ctrl+,)" aria-label="设置">
           <svg class="icon"><use href="#i-settings"/></svg>
         </button>
@@ -118,6 +144,7 @@
         </div>
 
         <div id="results-meta" class="results-meta" hidden></div>
+        <div id="dict-tabs" class="dict-tabs" role="tablist" aria-label="词典标签页" hidden></div>
         <div id="results-list" class="results-list"></div>
         <div id="no-results" class="no-results" hidden></div>
       </section>
@@ -156,6 +183,6 @@
   <div id="menu-layer" class="menu-layer" hidden></div>
   <div id="modal-layer" class="modal-layer" hidden></div>
 
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
